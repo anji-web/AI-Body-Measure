@@ -1,0 +1,345 @@
+<!-- templates/mobile_camera.html -->
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Auto Body Measurement</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 10px;
+            text-align: center;
+            background: #f5f5f5;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            max-width: 100%;
+        }
+        #videoContainer {
+            position: relative;
+            width: 100%;
+            margin: 0 auto;
+            border: 2px solid #333;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        #video {
+            width: 100%;
+            display: block;
+        }
+        #canvas {
+            display: none;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        input {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            box-sizing: border-box;
+        }
+        #results {
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: left;
+            margin-top: 15px;
+        }
+        #poseTimer {
+            height: 5px;
+            background: #e0e0e0;
+            border-radius: 5px;
+            margin: 10px 0;
+            overflow: hidden;
+        }
+        #timerBar {
+            height: 100%;
+            width: 0%;
+            background: #4CAF50;
+            transition: width 0.1s;
+        }
+        .feedback {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+        }
+        .valid {
+            background: #e6f7e6;
+            color: #2e7d32;
+        }
+        .invalid {
+            background: #ffebee;
+            color: #c62828;
+        }
+        .measuring {
+            background: #fff3e0;
+            color: #e65100;
+        }
+    </style>
+</head>
+<body>
+    <h1>Auto Body Measurement</h1>
+    
+    <div class="container">
+        <div class="form-group">
+            <label for="height">Height (cm):</label>
+            <input type="number" id="height" min="100" max="250" step="0.1" placeholder="170" required>
+        </div>
+        
+        <div class="form-group">
+            <label for="weight">Weight (kg):</label>
+            <input type="number" id="weight" min="30" max="200" step="0.1" placeholder="70" required>
+        </div>
+        
+        <div id="videoContainer">
+            <video id="video" autoplay playsinline></video>
+            <canvas id="canvas"></canvas>
+        </div>
+
+        <img id="posePreview" style="max-width:100%; margin-top:10px; border-radius: 8px; border: 1px solid #ccc;" />
+        
+        <div id="poseTimer">
+            <div id="timerBar"></div>
+        </div>
+        
+        <div id="feedback" class="feedback">
+            Stand straight with arms slightly away from body
+        </div>
+        
+        <div id="results">
+            <p>Your measurements will appear here automatically</p>
+        </div>
+    </div>
+
+    <script>
+        // Mobile camera setup
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const feedbackDiv = document.getElementById('feedback');
+        const resultsDiv = document.getElementById('results');
+        const heightInput = document.getElementById('height');
+        const weightInput = document.getElementById('weight');
+        const timerBar = document.getElementById('timerBar');
+        const poseTimer = document.getElementById('poseTimer');
+        const previewImg = document.getElementById('posePreview');
+        
+        let stream = null;
+        let poseValidTime = 0;
+        let checkInterval = null;
+        let isProcessing = false;
+        
+        // Start camera when page loads
+        async function initCamera() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: 'environment',
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: false
+                });
+                
+                video.srcObject = stream;
+                video.play();
+                
+                // Set canvas size when video metadata is loaded
+                video.addEventListener('loadedmetadata', () => {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    startPoseChecking();
+                });
+                
+            } catch (err) {
+                console.error("Camera error:", err);
+                feedbackDiv.textContent = "Could not access camera. Please ensure you've granted camera permissions.";
+                feedbackDiv.className = "feedback invalid";
+            }
+        }
+        
+        // Start checking pose periodically
+        function startPoseChecking() {
+            // Check pose every 200ms
+            checkInterval = setInterval(checkPose, 200);
+        }
+        
+        // Check current pose and handle automatic measurement
+        async function checkPose() {
+            const height = parseFloat(heightInput.value);
+            const weight = parseFloat(weightInput.value);
+            
+            if (!height || !weight || isProcessing) {
+                return;
+            }
+
+            
+            
+            try {
+                // Draw current frame to canvas
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                
+                // Get image data
+                const imageData = canvas.toDataURL('image/jpeg', 0.8);
+                
+                // Send to server for pose validation
+                const response = await fetch('/process_mobile', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        image: imageData,
+                        height: height,
+                        weight: weight
+                    }),
+                });
+                
+                const data = await response.json();
+                
+                if (data.status === 'pose_feedback') {
+                    if (data.valid) {
+                        // Pose is valid - increment timer
+                        poseValidTime += 200;
+                        const progress = Math.min(poseValidTime / 5000 * 100, 100);
+                        timerBar.style.width = `${progress}%`;
+                        
+                        feedbackDiv.textContent = `Good pose! Measuring in ${(5 - poseValidTime/1000).toFixed(1)}s...`;
+                        feedbackDiv.className = "feedback valid";
+
+                         if (data.preview) {
+                            previewImg.src = 'data:image/jpeg;base64,' + data.preview;
+                        }
+                        
+                        // Auto-trigger measurement after 5 seconds
+                        if (poseValidTime >= 5000) {
+                            takeMeasurement();
+                        }
+
+                       
+                    } else {
+                        // Pose is invalid - reset timer
+                        poseValidTime = 0;
+                        timerBar.style.width = '0%';
+                        feedbackDiv.textContent = data.message;
+                        feedbackDiv.className = "feedback invalid";
+                    }
+                } else if (data.status === 'success') {
+                    // Measurement successful
+                    poseValidTime = 0;
+                    timerBar.style.width = '0%';
+                    feedbackDiv.textContent = "Measurement complete!";
+                    feedbackDiv.className = "feedback valid";
+                    displayResults(data.measurements);
+                }
+                
+            } catch (err) {
+                console.error("Error checking pose:", err);
+                poseValidTime = 0;
+                timerBar.style.width = '0%';
+                feedbackDiv.textContent = "Error checking pose";
+                feedbackDiv.className = "feedback invalid";
+            }
+        }
+        
+        // Take measurement
+        async function takeMeasurement() {
+            if (isProcessing) return;
+            
+            isProcessing = true;
+            feedbackDiv.textContent = "Processing measurement...";
+            feedbackDiv.className = "feedback measuring";
+            
+            try {
+                // Draw current frame to canvas
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                
+                // Get image data
+                const imageData = canvas.toDataURL('image/jpeg', 0.8);
+                const height = parseFloat(heightInput.value);
+                const weight = parseFloat(weightInput.value);
+                
+                // Send to server
+                const response = await fetch('/process_mobile', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        image: imageData,
+                        height: height,
+                        weight: weight
+                    }),
+                });
+                
+                const data = await response.json();
+                 if (data.preview) {
+                            previewImg.src = 'data:image/jpeg;base64,' + data.preview;
+                        }
+                
+                if (data.error) {
+                    feedbackDiv.textContent = data.error;
+                    feedbackDiv.className = "feedback invalid";
+                } else {
+                    feedbackDiv.textContent = "Measurement successful!";
+                    feedbackDiv.className = "feedback valid";
+                    displayResults(data.measurements);
+                }
+                
+            } catch (err) {
+                console.error("Measurement error:", err);
+                feedbackDiv.textContent = "Measurement failed";
+                feedbackDiv.className = "feedback invalid";
+            } finally {
+                isProcessing = false;
+                poseValidTime = 0;
+                timerBar.style.width = '0%';
+            }
+        }
+        
+        // Display results
+        function displayResults(measurements) {
+            resultsDiv.innerHTML = `
+                <h3>Your Measurements (cm)</h3>
+                <p><strong>Chest:</strong> ${measurements.chest} cm</p>
+                <p><strong>Waist:</strong> ${measurements.waist} cm</p>
+                <p><strong>Hips:</strong> ${measurements.hips} cm</p>
+                <p><strong>Shoulder Width:</strong> ${measurements.shoulder_width} cm</p>
+                <p><strong>Arm Length:</strong> ${measurements.arm_length} cm</p>
+                <p><strong>Neck:</strong> ${measurements.neck} cm</p>
+                
+                <h3>Recommended Clothing Sizes</h3>
+                <p><strong>T-Shirt:</strong> ${
+                    measurements.chest > 100 ? 'XL' : 
+                    measurements.chest > 90 ? 'L' : 
+                    measurements.chest > 80 ? 'M' : 'S'
+                }</p>
+                <p><strong>Pants:</strong> ${
+                    measurements.waist > 90 ? 'XL' : 
+                    measurements.waist > 80 ? 'L' : 
+                    measurements.waist > 70 ? 'M' : 'S'
+                }</p>
+            `;
+        }
+        
+        // Initialize camera when page loads
+        window.addEventListener('DOMContentLoaded', initCamera);
+        
+        // Clean up when leaving page
+        window.addEventListener('beforeunload', () => {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            if (checkInterval) {
+                clearInterval(checkInterval);
+            }
+        });
+    </script>
+</body>
+</html>
